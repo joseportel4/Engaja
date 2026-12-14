@@ -69,6 +69,7 @@
           </a>
           <ul class="dropdown-menu">
             <li><a class="dropdown-item" href="{{ route('usuarios.index') }}">Usuários</a></li>
+            <li><a class="dropdown-item" href="{{ route('capf.inscritos.index') }}">Inscritos CAPF</a></li>
             @can('presenca.abrir')
             <li><a class="dropdown-item" href="{{ route('presencas.gerenciamento') }}">Controle de Presenças</a></li>
             @endcan

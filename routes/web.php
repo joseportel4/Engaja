@@ -8,14 +8,18 @@ use App\Http\Controllers\AtividadeAcaoController;
 use App\Http\Controllers\AtividadeController;
 use App\Http\Controllers\AtualizacaoCadastralController;
 use App\Http\Controllers\Auth\VerifyEmailController;
+use App\Http\Controllers\AutorizacaoImagemAcaoImportController;
 use App\Http\Controllers\AutorizacaoImagemController;
 use App\Http\Controllers\AutorizacaoImagemImportController;
 use App\Http\Controllers\AvaliacaoAtividadeController;
 use App\Http\Controllers\AvaliacaoConsolidadaController;
 use App\Http\Controllers\AvaliacaoController;
+use App\Http\Controllers\CapfInscricaoController;
+use App\Http\Controllers\CapfInscritoAdminController;
 use App\Http\Controllers\Cartas\AuthController as CartasAuthController;
 use App\Http\Controllers\Cartas\CartaController as CartasCartaController;
 use App\Http\Controllers\Cartas\CartaViewerDiagnosticController as CartasViewerDiagnosticController;
+use App\Http\Controllers\Cartas\CertificadoController as CartasCertificadoController;
 use App\Http\Controllers\Cartas\RelatorioController as CartasRelatorioController;
 use App\Http\Controllers\Cartas\UserManagementController as CartasUserManagementController;
 use App\Http\Controllers\CertificadoController;
@@ -48,6 +52,31 @@ use Illuminate\Support\Facades\Route;
 Route::get('/', function () {
     return view('welcome');
 });
+
+Route::prefix('capf')
+    ->name('capf.')
+    ->group(function () {
+        Route::middleware('capf.iframe')->group(function () {
+            Route::get('/inscricao', [CapfInscricaoController::class, 'create'])
+                ->name('inscricao.create');
+            Route::post('/inscricao', [CapfInscricaoController::class, 'store'])
+                ->middleware('throttle:capf-inscricao')
+                ->name('inscricao.store');
+            Route::get('/localidades/estados/{estado}/municipios', [CapfInscricaoController::class, 'municipios'])
+                ->whereNumber('estado')
+                ->middleware('throttle:60,1')
+                ->name('inscricao.municipios');
+        });
+
+        Route::middleware(['auth', 'role:administrador|gerente|eq_pedagogica|articulador'])
+            ->prefix('inscritos')
+            ->name('inscritos.')
+            ->group(function () {
+                Route::get('/', [CapfInscritoAdminController::class, 'index'])->name('index');
+                Route::get('/exportar', [CapfInscritoAdminController::class, 'export'])->name('export');
+                Route::post('/importar', [CapfInscritoAdminController::class, 'importar'])->name('importar');
+            });
+    });
 
 Route::prefix('cartas')->name('cartas.')->group(function () {
     Route::get('/localidades/estados', [CartasAuthController::class, 'estados'])->name('localidades.estados');
@@ -102,6 +131,10 @@ Route::prefix('cartas')->name('cartas.')->group(function () {
         Route::middleware('cartas.verified')->group(function () {
             Route::post('/welcome-seen', [CartasAuthController::class, 'markWelcomeSeen'])->name('welcome.seen');
             Route::get('/dashboard', [CartasCartaController::class, 'dashboard'])->name('dashboard');
+            Route::get('/meus-certificados', [CartasCertificadoController::class, 'index'])->name('certificados.index');
+            Route::get('/meus-certificados/{certificado}/download', [CartasCertificadoController::class, 'download'])
+                ->whereNumber('certificado')
+                ->name('certificados.download');
             Route::get('/relatorios', [CartasRelatorioController::class, 'index'])
                 ->middleware('can:cartas.ver-relatorios')
                 ->name('relatorios.index');
@@ -444,6 +477,17 @@ Route::middleware('auth')->group(function () {
     Route::get('/autorizacoes-imagem', [AutorizacaoImagemController::class, 'index'])->name('autorizacoes-imagem.index');
     Route::get('/autorizacoes-imagem/exportar', [AutorizacaoImagemController::class, 'exportar'])->name('autorizacoes-imagem.export');
     Route::post('/eventos/{evento}/participantes/{participante}/autorizacao-imagem', [AutorizacaoImagemController::class, 'registrar'])->name('autorizacoes-imagem.registrar');
+    Route::prefix('/eventos/{evento}/autorizacoes-imagem/importar')
+        ->controller(AutorizacaoImagemAcaoImportController::class)
+        ->group(function () {
+            Route::get('/', 'import')->name('autorizacoes-imagem.import');
+            Route::get('/modelo', 'template')->name('autorizacoes-imagem.import.modelo');
+            Route::post('/', 'upload')->name('autorizacoes-imagem.import.upload');
+            Route::get('/preview', 'preview')->name('autorizacoes-imagem.import.preview');
+            Route::post('/preview', 'savePage')->name('autorizacoes-imagem.import.save');
+            Route::post('/remover-pendencias', 'removePending')->name('autorizacoes-imagem.import.remove-pending');
+            Route::post('/confirmar', 'confirm')->name('autorizacoes-imagem.import.confirmar');
+        });
 });
 Route::post('/presenca/{atividade}/autorizacao-imagem', [PresencaAutorizacaoImagemController::class, 'store'])
     ->middleware('throttle:autorizacao-imagem-publica')->name('presenca.autorizacao-imagem');

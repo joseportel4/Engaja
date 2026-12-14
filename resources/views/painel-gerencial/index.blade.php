@@ -2,6 +2,18 @@
 
 @section('content')
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css">
+<style>
+    #metas-chart { position: relative; height: 300px; min-width: 0; display: flex; flex-direction: column; }
+    #metas-chart .metas-chart-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+    #metas-chart .metas-chart-plot { position: relative; min-width: 0; }
+    #metas-chart .metas-chart-legend { display: flex; justify-content: center; gap: 16px; flex: 0 0 28px; align-items: center; }
+    #metas-chart .metas-chart-legend button { display: inline-flex; align-items: center; gap: 6px; border: 0; padding: 0; background: transparent; color: #666; font: inherit; font-size: 12px; }
+    #metas-chart .metas-chart-legend button[aria-pressed="false"] { text-decoration: line-through; opacity: .6; }
+    #metas-chart .metas-chart-swatch { width: 24px; height: 10px; background: #b07cb3; }
+    #metas-chart .metas-chart-swatch-presentes { background: #421944; }
+    #metas-chart .metas-chart-tooltip { position: absolute; z-index: 10; max-width: min(360px, calc(100% - 16px)); padding: 8px 10px; border-radius: 6px; background: rgba(0, 0, 0, .85); color: #fff; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; pointer-events: none; }
+    #metas-chart .metas-chart-tooltip strong { display: block; }
+</style>
 <div class="container py-4">
 
     <div class="d-flex flex-wrap justify-content-between align-items-start mb-3 gap-2">
@@ -109,7 +121,20 @@
         <div class="col-lg-6">
             <div class="card shadow-sm h-100"><div class="card-body">
                 <h2 class="h6">Metas previstas × realizadas (por ação)</h2>
-                <div style="position:relative;height:300px"><canvas id="chartMetas"></canvas></div>
+                <div id="metas-chart">
+                    <div class="metas-chart-scroll" tabindex="0" role="region" aria-label="Metas por ação. Role para consultar todas as ações.">
+                        <div class="metas-chart-plot">
+                            <canvas id="chartMetas" role="img" aria-label="Metas previstas e presentes por ação. Consulte também a tabela Metas por Ação Pedagógica abaixo."></canvas>
+                        </div>
+                    </div>
+                    <div class="metas-chart-legend" aria-label="Legenda">
+                        <button type="button" data-metas-dataset="0" aria-pressed="true"><span class="metas-chart-swatch" aria-hidden="true"></span>Previstas</button>
+                        <button type="button" data-metas-dataset="1" aria-pressed="true"><span class="metas-chart-swatch metas-chart-swatch-presentes" aria-hidden="true"></span>Presentes</button>
+                    </div>
+                    <div class="metas-chart-tooltip" role="tooltip" hidden>
+                        <strong></strong><div data-metas-previstas></div><div data-metas-presentes></div>
+                    </div>
+                </div>
             </div></div>
         </div>
         <div class="col-lg-6">
@@ -219,7 +244,16 @@
     const cor = '#421944';
     const cor2 = '#b07cb3';
 
-    new Chart(document.getElementById('chartMetas'), {
+    const metasContainer = document.getElementById('metas-chart');
+    const metasScroll = metasContainer.querySelector('.metas-chart-scroll');
+    const metasPlot = metasContainer.querySelector('.metas-chart-plot');
+    const metasCanvas = document.getElementById('chartMetas');
+    const metasTooltip = metasContainer.querySelector('.metas-chart-tooltip');
+    const numeroMetas = new Intl.NumberFormat('pt-BR');
+
+    // O card conserva os 300px: oito ações visíveis e as demais na rolagem.
+    metasPlot.style.height = `${metas.length > 8 ? metas.length * 34 + 32 : 272}px`;
+    const metasChart = new Chart(metasCanvas, {
         type: 'bar',
         data: {
             labels: metas.map(m => m.acao),
@@ -228,7 +262,95 @@
                 { label: 'Presentes', data: metas.map(m => m.presentes), backgroundColor: cor },
             ],
         },
-        options: { maintainAspectRatio: false, responsive: true, plugins: { legend: { position: 'bottom' } } },
+        options: {
+            indexAxis: 'y',
+            maintainAspectRatio: false,
+            responsive: true,
+            locale: 'pt-BR',
+            font: { family: getComputedStyle(metasContainer).fontFamily },
+            datasets: { bar: { categoryPercentage: .8, barPercentage: .85, maxBarThickness: 12 } },
+            plugins: { legend: { display: false }, tooltip: { enabled: false } },
+            scales: {
+                x: {
+                    beginAtZero: true,
+                    grid: { color: 'rgba(0, 0, 0, 0.06)' },
+                    border: { display: false },
+                    ticks: { precision: 0, maxTicksLimit: 5, callback: value => numeroMetas.format(value) },
+                },
+                y: {
+                    grid: { display: false },
+                    border: { display: false },
+                    // A largura acompanha a tela, sem tomar a área das barras.
+                    afterFit: scale => { scale.width = Math.min(210, scale.chart.width * .42); },
+                    ticks: {
+                        autoSkip: false,
+                        minRotation: 0,
+                        maxRotation: 0,
+                        font: { size: 11 },
+                        callback: function (value) {
+                            const original = Array.from(this.getLabelForValue(value));
+                            let label = original.slice(0, 30).join('');
+                            const ctx = this.chart.ctx;
+                            ctx.save();
+                            ctx.font = `11px ${getComputedStyle(metasContainer).fontFamily}`;
+                            const maxWidth = Math.min(210, this.chart.width * .42) - 16;
+                            while (label && ctx.measureText(label + '...').width > maxWidth) {
+                                label = Array.from(label).slice(0, -1).join('');
+                            }
+                            ctx.restore();
+                            return label + (Array.from(label).length < original.length ? '...' : '');
+                        },
+                    },
+                },
+            },
+        },
+    });
+
+    // A mesma informação atende barras e rótulos, inclusive valores iguais a zero.
+    // O tooltip fica fora do contêiner rolável para não ser cortado nas bordas.
+    const hideMetasTooltip = () => { metasTooltip.hidden = true; };
+    const showMetasTooltip = event => {
+        const rect = metasCanvas.getBoundingClientRect();
+        const y = (event.clientY - rect.top) * metasChart.height / rect.height;
+        const x = (event.clientX - rect.left) * metasChart.width / rect.width;
+        const area = metasChart.chartArea;
+        const index = metasChart.scales.y.getValueForPixel(y);
+        if (y < area.top || y > area.bottom || x < 0 || x > area.right || !metas[index]) {
+            hideMetasTooltip();
+            return;
+        }
+        const meta = metas[index];
+        metasTooltip.querySelector('strong').textContent = meta.acao;
+        metasTooltip.querySelector('[data-metas-previstas]').textContent = `Previstas: ${numeroMetas.format(meta.previstas)}`;
+        metasTooltip.querySelector('[data-metas-presentes]').textContent = `Presentes: ${numeroMetas.format(meta.presentes)}`;
+        metasTooltip.hidden = false;
+        const containerRect = metasContainer.getBoundingClientRect();
+        const left = event.clientX - containerRect.left + 12;
+        const top = event.clientY - containerRect.top + 12;
+        metasTooltip.style.left = `${Math.max(8, Math.min(left, containerRect.width - metasTooltip.offsetWidth - 8))}px`;
+        metasTooltip.style.top = `${Math.max(0, Math.min(top, containerRect.height - metasTooltip.offsetHeight))}px`;
+    };
+    metasCanvas.addEventListener('pointermove', event => {
+        if (event.pointerType !== 'touch') showMetasTooltip(event);
+    });
+    metasCanvas.addEventListener('click', showMetasTooltip);
+    metasCanvas.addEventListener('pointerleave', hideMetasTooltip);
+    metasScroll.addEventListener('scroll', hideMetasTooltip, { passive: true });
+    document.addEventListener('pointerdown', event => {
+        if (event.target !== metasCanvas) hideMetasTooltip();
+    });
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') hideMetasTooltip();
+    });
+    metasContainer.querySelectorAll('[data-metas-dataset]').forEach(button => {
+        button.addEventListener('click', () => {
+            const index = Number(button.dataset.metasDataset);
+            const visible = !metasChart.isDatasetVisible(index);
+            metasChart.setDatasetVisibility(index, visible);
+            button.setAttribute('aria-pressed', String(visible));
+            metasChart.update();
+            hideMetasTooltip();
+        });
     });
 
     new Chart(document.getElementById('chartRegiao'), {

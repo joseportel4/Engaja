@@ -40,6 +40,10 @@ class AppServiceProvider extends ServiceProvider
             Limit::perMinute(120)->by('imagem-ip:'.$request->ip()),
         ]);
 
+        RateLimiter::for('capf-inscricao', fn (Request $request) => [
+            Limit::perMinute(10)->by('capf-inscricao:'.$request->ip()),
+        ]);
+
         Gate::define('cartas.ver-relatorios', fn (User $user): bool => $user->isCartasUser()
             && $user->hasAnyRole(['cartas_admin', 'cartas_gestao'])
             && $user->can('cartas.relatorio'));

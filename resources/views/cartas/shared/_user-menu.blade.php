@@ -7,6 +7,7 @@
     </button>
 
     <div class="cpe-user-dropdown">
+        <a href="{{ route('cartas.certificados.index') }}">Meus certificados</a>
         @if(Auth::user()->hasRole('cartas_admin'))
             <a href="{{ route('cartas.usuarios.index') }}">Gerenciar usuários</a>
         @endif

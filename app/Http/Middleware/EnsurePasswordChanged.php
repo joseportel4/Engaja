@@ -16,7 +16,7 @@ class EnsurePasswordChanged
          * Sem este early-return, um usuário do Cartas com a flag ligada seria
          * levado para uma tela do outro sistema.
          */
-        if (SistemaContext::isCartasRequest($request)) {
+        if (SistemaContext::isCartasRequest($request) || $request->routeIs('capf.inscricao.*')) {
             return $next($request);
         }
 

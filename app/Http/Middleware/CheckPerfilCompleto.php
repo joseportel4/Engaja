@@ -21,7 +21,7 @@ class CheckPerfilCompleto
 
     public function handle(Request $request, Closure $next): Response
     {
-        if (SistemaContext::isCartasRequest($request)) {
+        if (SistemaContext::isCartasRequest($request) || $request->routeIs('capf.inscricao.*')) {
             return $next($request);
         }
 

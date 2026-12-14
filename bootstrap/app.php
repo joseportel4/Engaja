@@ -1,6 +1,7 @@
 <?php
 
 use App\Exceptions\TemplateEmUsoException;
+use App\Http\Middleware\AllowCapfIframe;
 use App\Http\Middleware\Authenticate;
 use App\Http\Middleware\CheckPerfilCompleto;
 use App\Http\Middleware\EnsureCartasVerified;
@@ -28,6 +29,11 @@ return Application::configure(basePath: dirname(__DIR__))
             'permission' => PermissionMiddleware::class,
             'role_or_permission' => RoleOrPermissionMiddleware::class,
             'cartas.verified' => EnsureCartasVerified::class,
+            'capf.iframe' => AllowCapfIframe::class,
+        ]);
+
+        $middleware->validateCsrfTokens(except: [
+            'capf/inscricao',
         ]);
 
         $middleware->appendToGroup('web', [

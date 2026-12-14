@@ -2,25 +2,26 @@
 
 namespace App\Http\Controllers;
 
+use App\Mail\CartasCertificadoEmitidoMail;
 use App\Mail\CertificadoEmitidoMail;
 use App\Models\Certificado;
 use App\Models\Evento;
 use App\Models\ModeloCertificado;
 use App\Models\Participante;
 use App\Models\Presenca;
+use App\Services\CertificadoPdfService;
 use App\Support\CargaHoraria;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
-use Spatie\Browsershot\Browsershot;
-use Spatie\LaravelPdf\Facades\Pdf;
-use Spatie\LaravelPdf\PdfBuilder;
 use ZipArchive;
 
 class CertificadoController extends Controller
 {
+    public function __construct(private readonly CertificadoPdfService $certificadoPdf) {}
+
     public function emitir(Request $request)
     {
 
@@ -135,7 +136,13 @@ class CertificadoController extends Controller
                 $cert->eventos()->attach($eventosIdsDoParticipante);
 
                 if (! empty($participante->user?->email)) {
-                    $paraNotificar[] = [$participante->user->email, $participante->user->name, $eventoNomeFormatado, $cert->id];
+                    $paraNotificar[] = [
+                        $participante->user->email,
+                        $participante->user->name,
+                        $eventoNomeFormatado,
+                        $cert->id,
+                        $participante->user->isCartasUser(),
+                    ];
                 }
 
                 foreach ($presencas as $presenca) {
@@ -212,7 +219,13 @@ class CertificadoController extends Controller
                     $cert->eventos()->attach([$evento->id]);
 
                     if (! empty($participante->user?->email)) {
-                        $paraNotificar[] = [$participante->user->email, $participante->user->name, $evento->nome, $cert->id];
+                        $paraNotificar[] = [
+                            $participante->user->email,
+                            $participante->user->name,
+                            $evento->nome,
+                            $cert->id,
+                            $participante->user->isCartasUser(),
+                        ];
                     }
 
                     // Marca todas as presen?as deste participante no evento como certificadas
@@ -226,7 +239,7 @@ class CertificadoController extends Controller
             }
         }
 
-        //$this->notificarLote($paraNotificar);
+        $this->notificarLote($paraNotificar);
 
         $message = "{$created} certificado(s) emitidos com sucesso.";
         if ($skippedZeroWorkload > 0) {
@@ -409,11 +422,19 @@ class CertificadoController extends Controller
         $chunks = collect($paraNotificar)->chunk(100);
         foreach ($chunks as $chunkIndex => $chunk) {
             $base = Carbon::now()->addSeconds($chunkIndex * 60);
-            foreach ($chunk->values() as $i => [$email, $nome, $acao, $certId]) {
+            foreach ($chunk->values() as $i => $item) {
+                [$email, $nome, $acao, $certId] = $item;
+                $isCartasUser = (bool) ($item[4] ?? false);
+
                 // Dois e-mails por segundo: delay incremental a cada par.
                 $pairDelay = intdiv($i, 2); // 0,0,1,1,2,2...
                 $scheduleAt = $base->copy()->addSeconds($pairDelay);
-                Mail::to($email)->later($scheduleAt, new CertificadoEmitidoMail($nome, $acao, $certId));
+
+                $mailable = $isCartasUser
+                    ? new CartasCertificadoEmitidoMail($nome, $acao, $certId)
+                    : new CertificadoEmitidoMail($nome, $acao, $certId);
+
+                Mail::to($email)->later($scheduleAt, $mailable);
             }
         }
     }
@@ -496,7 +517,13 @@ class CertificadoController extends Controller
                 $cert->eventos()->attach([$evento->id]);
 
                 if (! empty($participante->user?->email)) {
-                    $paraNotificar[] = [$participante->user->email, $participante->user->name, $evento->nome, $cert->id];
+                    $paraNotificar[] = [
+                        $participante->user->email,
+                        $participante->user->name,
+                        $evento->nome,
+                        $cert->id,
+                        $participante->user->isCartasUser(),
+                    ];
                 }
 
                 foreach ($presencasEvento as $presenca) {
@@ -508,7 +535,7 @@ class CertificadoController extends Controller
             }
         }
 
-        //$this->notificarLote($paraNotificar);
+        $this->notificarLote($paraNotificar);
 
         $message = "{$created} certificado(s) emitidos com sucesso.";
         if ($skippedZeroWorkload > 0) {
@@ -569,24 +596,7 @@ class CertificadoController extends Controller
         $certificado->load('modelo');
         $fileName = 'certificado-'.$certificado->id.'.pdf';
 
-        return $this->certificadoPdf($certificado)->download($fileName);
-    }
-
-    /**
-     * Monta o PdfBuilder do certificado com a configuração de página compartilhada
-     * pelos pontos de download/zip/preview.
-     *
-     * `preferCSSPageSize` alinha a folha do PDF ao `@page` do CSS (A4 paisagem,
-     * 297x210mm). Sem isso o Puppeteer gera a folha alguns décimos de mm maior que
-     * a área pintada, deixando uma faixa branca fina nas bordas do certificado.
-     */
-    private function certificadoPdf(Certificado $certificado): PdfBuilder
-    {
-        return Pdf::view('certificados.pdf', ['certificado' => $certificado])
-            ->format('a4')
-            ->landscape()
-            ->margins(0, 0, 0, 0)
-            ->withBrowsershot(fn (Browsershot $browsershot) => $browsershot->setOption('preferCSSPageSize', true));
+        return $this->certificadoPdf->gerar($certificado)->download($fileName);
     }
 
     private function usuarioPodeBaixarCertificado(Certificado $certificado): bool
@@ -801,7 +811,7 @@ class CertificadoController extends Controller
         $nomesUsados = [];
         foreach ($certificados as $certificado) {
             $pdfConteudo = base64_decode(
-                $this->certificadoPdf($certificado)->base64(),
+                $this->certificadoPdf->gerar($certificado)->base64(),
                 true
             );
 
@@ -926,7 +936,7 @@ class CertificadoController extends Controller
         $certificado->codigo_validacao = Str::uuid()->toString();
         $certificado->carga_horaria = 600;
 
-        return $this->certificadoPdf($certificado)->inline('certificado-preview.pdf');
+        return $this->certificadoPdf->gerar($certificado)->inline('certificado-preview.pdf');
     }
 
     private function formatarListaNomes(array $nomes): string

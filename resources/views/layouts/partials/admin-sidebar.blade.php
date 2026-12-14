@@ -167,7 +167,7 @@
           </div>
         </div>
 
-        @php($pessoasOpen = request()->routeIs('usuarios.*'))
+        @php($pessoasOpen = request()->routeIs('usuarios.*') || request()->routeIs('capf.inscritos.*'))
         <div class="accordion-item">
           <h2 class="accordion-header" id="headingPessoas">
             <button class="accordion-button admin-accordion-button {{ $pessoasOpen ? '' : 'collapsed' }}" type="button" data-bs-toggle="collapse" data-bs-target="#sidebarPessoas" aria-expanded="{{ $pessoasOpen ? 'true' : 'false' }}" aria-controls="sidebarPessoas">
@@ -201,6 +201,9 @@
               @endhasanyrole
               <a class="admin-nav-link {{ request()->routeIs('usuarios.verificar.*') ? 'active' : '' }}" href="{{ route('usuarios.verificar.index') }}">
                 Verificar usuário
+              </a>
+              <a class="admin-nav-link {{ request()->routeIs('capf.inscritos.*') ? 'active' : '' }}" href="{{ route('capf.inscritos.index') }}">
+                Inscritos CAPF
               </a>
             </div>
           </div>
