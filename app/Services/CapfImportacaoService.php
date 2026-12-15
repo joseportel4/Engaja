@@ -36,7 +36,7 @@ class CapfImportacaoService
     public function importarParaEvento(Collection $inscritosCapf, Evento $evento, User $responsavel): array
     {
         $pendentes = $inscritosCapf
-            ->filter(fn (CapfParticipante $item): bool => ! $item->importado)
+            ->filter(fn (CapfParticipante $item): bool => ! $item->importado && ! $item->rejeitado)
             ->values();
 
         if ($pendentes->isEmpty()) {
@@ -77,10 +77,11 @@ class CapfImportacaoService
         return DB::transaction(function () use ($pendentes, $validatedRows, $evento, $atividades, $responsavel, $tagCapf): array {
             $this->resolver->lock();
 
-            // Revalida dentro da transação para evitar importação duplicada em concorrência.
+            // Revalida dentro da transação para evitar importação duplicada ou de rejeitados em concorrência.
             $idsElegiveis = CapfParticipante::query()
                 ->whereIn('id', $pendentes->pluck('id')->all())
                 ->where('importado', false)
+                ->where('rejeitado', false)
                 ->lockForUpdate()
                 ->pluck('id')
                 ->all();
@@ -93,7 +94,7 @@ class CapfImportacaoService
 
             if ($rowsElegiveis === []) {
                 throw ValidationException::withMessages([
-                    'ids' => 'Os inscritos selecionados já foram importados anteriormente.',
+                    'ids' => 'Os inscritos selecionados já foram importados ou rejeitados anteriormente.',
                 ]);
             }
 

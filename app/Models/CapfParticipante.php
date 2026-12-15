@@ -34,6 +34,9 @@ class CapfParticipante extends Model
         'importado_por_user_id',
         'importado_evento_id',
         'participante_id',
+        'rejeitado',
+        'rejeitado_em',
+        'rejeitado_por_user_id',
         'ip_address',
         'user_agent',
     ];
@@ -49,6 +52,8 @@ class CapfParticipante extends Model
             'aceite_termos_em' => 'datetime',
             'importado' => 'boolean',
             'importado_em' => 'datetime',
+            'rejeitado' => 'boolean',
+            'rejeitado_em' => 'datetime',
         ];
     }
 
@@ -75,6 +80,11 @@ class CapfParticipante extends Model
     public function importadoEvento(): BelongsTo
     {
         return $this->belongsTo(Evento::class, 'importado_evento_id');
+    }
+
+    public function rejeitadoPor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'rejeitado_por_user_id');
     }
 
     public function getCpfFormatadoAttribute(): string

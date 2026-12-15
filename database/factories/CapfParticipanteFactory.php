@@ -44,6 +44,7 @@ class CapfParticipanteFactory extends Factory
             ]),
             'aceite_termos' => true,
             'aceite_termos_em' => now(),
+            'rejeitado' => false,
             'ip_address' => $this->faker->ipv4(),
             'user_agent' => 'PHPUnit',
         ];

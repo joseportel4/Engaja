@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use Maatwebsite\Excel\Excel as ExcelWriter;
@@ -31,7 +32,11 @@ class CapfInscritoAdminController extends Controller
 
         $totalFiltrado = (clone $baseQuery)->count();
         $totalImportados = (clone $baseQuery)->where('importado', true)->count();
-        $totalNaoImportados = (clone $baseQuery)->where('importado', false)->count();
+        $totalRejeitados = (clone $baseQuery)->where('rejeitado', true)->count();
+        $totalNaoImportados = (clone $baseQuery)
+            ->where('importado', false)
+            ->where('rejeitado', false)
+            ->count();
         $totalInterativa = (clone $baseQuery)
             ->where('modalidade', CapfParticipante::MODALIDADE_INTERATIVA)
             ->count();
@@ -51,7 +56,7 @@ class CapfInscritoAdminController extends Controller
         }
 
         $inscritos = $baseQuery
-            ->with(['estado:id,nome,sigla', 'municipio:id,nome', 'importadoEvento:id,nome'])
+            ->with(['estado:id,nome,sigla', 'municipio:id,nome', 'importadoEvento:id,nome', 'rejeitadoPor:id,name'])
             ->latest('created_at')
             ->orderByDesc('id')
             ->paginate($perPage)
@@ -71,6 +76,7 @@ class CapfInscritoAdminController extends Controller
                 'totais' => [
                     'filtrado' => $totalFiltrado,
                     'importados' => $totalImportados,
+                    'rejeitados' => $totalRejeitados,
                     'nao_importados' => $totalNaoImportados,
                     'interativa' => $totalInterativa,
                     'autoformacao' => $totalAutoformacao,
@@ -114,6 +120,7 @@ class CapfInscritoAdminController extends Controller
             'tagCapf' => config('capf.participante_tag'),
             'totalFiltrado' => $totalFiltrado,
             'totalImportados' => $totalImportados,
+            'totalRejeitados' => $totalRejeitados,
             'totalNaoImportados' => $totalNaoImportados,
             'totalInterativa' => $totalInterativa,
             'totalAutoformacao' => $totalAutoformacao,
@@ -166,11 +173,13 @@ class CapfInscritoAdminController extends Controller
             $registros = CapfParticipante::query()
                 ->whereIn('id', $ids)
                 ->where('importado', false)
+                ->where('rejeitado', false)
                 ->orderBy('id')
                 ->get();
         } else {
             $registros = $this->buildFilteredQuery($filtros)
                 ->where('importado', false)
+                ->where('rejeitado', false)
                 ->orderBy('id')
                 ->get();
         }
@@ -191,15 +200,189 @@ class CapfInscritoAdminController extends Controller
             $mensagem .= sprintf(' %d inscrição(ões) já existente(s) foram mantidas.', $stats['inscricoes_ignoradas']);
         }
 
+        return redirect()
+            ->route('capf.inscritos.index', $this->buildRedirectQuery($request, $filtros))
+            ->with('success', $mensagem);
+    }
+
+    public function rejeitar(Request $request, CapfParticipante $capfParticipante): RedirectResponse
+    {
+        $filtros = $this->extrairFiltros($request);
+        $redirectQuery = $this->buildRedirectQuery($request, $filtros);
+
+        $resultado = DB::transaction(function () use ($capfParticipante, $request): string {
+            $registro = CapfParticipante::query()
+                ->whereKey($capfParticipante->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($registro->importado) {
+                return 'ja_importado';
+            }
+
+            if ($registro->rejeitado) {
+                return 'ja_rejeitado';
+            }
+
+            $registro->update([
+                'rejeitado' => true,
+                'rejeitado_em' => now(),
+                'rejeitado_por_user_id' => $request->user()?->id,
+            ]);
+
+            return 'rejeitado';
+        });
+
+        if ($resultado === 'ja_importado') {
+            return redirect()
+                ->route('capf.inscritos.index', $redirectQuery)
+                ->withErrors(['rejeitar' => 'Este inscrito já foi importado e não pode ser rejeitado.']);
+        }
+
+        if ($resultado === 'ja_rejeitado') {
+            return redirect()
+                ->route('capf.inscritos.index', $redirectQuery)
+                ->withErrors(['rejeitar' => 'Este inscrito já está marcado como rejeitado.']);
+        }
+
+        return redirect()
+            ->route('capf.inscritos.index', $redirectQuery)
+            ->with('success', sprintf('Inscrito "%s" marcado como rejeitado.', $capfParticipante->nome_completo));
+    }
+
+    public function rejeitarLote(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'escopo' => ['required', 'string', Rule::in(['selecionados', 'todos'])],
+            'ids' => ['required_if:escopo,selecionados', 'array'],
+            'ids.*' => ['integer', 'exists:capf_participantes,id'],
+        ], [
+            'escopo.required' => 'Escolha quais inscritos deseja rejeitar.',
+            'escopo.in' => 'Escopo de rejeição inválido.',
+            'ids.required_if' => 'Selecione ao menos um inscrito não importado na tabela.',
+        ]);
+
+        $filtros = $this->extrairFiltros($request);
+        $redirectQuery = $this->buildRedirectQuery($request, $filtros);
+
+        $quantidadeRejeitada = DB::transaction(function () use ($validated, $filtros, $request): int {
+            if ($validated['escopo'] === 'selecionados') {
+                $ids = array_values(array_unique(array_map('intval', $validated['ids'] ?? [])));
+
+                $idsElegiveis = CapfParticipante::query()
+                    ->whereIn('id', $ids)
+                    ->where('importado', false)
+                    ->where('rejeitado', false)
+                    ->lockForUpdate()
+                    ->pluck('id')
+                    ->all();
+            } else {
+                $idsElegiveis = $this->buildFilteredQuery($filtros)
+                    ->where('importado', false)
+                    ->where('rejeitado', false)
+                    ->lockForUpdate()
+                    ->pluck('id')
+                    ->all();
+            }
+
+            if ($idsElegiveis === []) {
+                return 0;
+            }
+
+            CapfParticipante::query()
+                ->whereIn('id', $idsElegiveis)
+                ->update([
+                    'rejeitado' => true,
+                    'rejeitado_em' => now(),
+                    'rejeitado_por_user_id' => $request->user()?->id,
+                ]);
+
+            return count($idsElegiveis);
+        });
+
+        if ($quantidadeRejeitada === 0) {
+            return redirect()
+                ->route('capf.inscritos.index', $redirectQuery)
+                ->withErrors(['rejeitar' => 'Nenhum inscrito pendente elegível para rejeição foi encontrado para a seleção informada.']);
+        }
+
+        return redirect()
+            ->route('capf.inscritos.index', $redirectQuery)
+            ->with('success', sprintf('%d inscrito(s) marcado(s) como rejeitado(s).', $quantidadeRejeitada));
+    }
+
+    public function restaurar(Request $request, CapfParticipante $capfParticipante): RedirectResponse
+    {
+        $filtros = $this->extrairFiltros($request);
+        $redirectQuery = $this->buildRedirectQuery($request, $filtros);
+
+        $resultado = DB::transaction(function () use ($capfParticipante): string {
+            $registro = CapfParticipante::query()
+                ->whereKey($capfParticipante->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($registro->importado) {
+                return 'ja_importado';
+            }
+
+            if (! $registro->rejeitado) {
+                return 'nao_rejeitado';
+            }
+
+            $registro->update([
+                'rejeitado' => false,
+                'rejeitado_em' => null,
+                'rejeitado_por_user_id' => null,
+            ]);
+
+            return 'restaurado';
+        });
+
+        if ($resultado === 'ja_importado') {
+            return redirect()
+                ->route('capf.inscritos.index', $redirectQuery)
+                ->withErrors(['rejeitar' => 'Este inscrito já foi importado.']);
+        }
+
+        if ($resultado === 'nao_rejeitado') {
+            return redirect()
+                ->route('capf.inscritos.index', $redirectQuery)
+                ->withErrors(['rejeitar' => 'Este inscrito não está marcado como rejeitado.']);
+        }
+
+        return redirect()
+            ->route('capf.inscritos.index', $redirectQuery)
+            ->with('success', sprintf('Rejeição desfeita para "%s".', $capfParticipante->nome_completo));
+    }
+
+    /**
+     * @param  array{
+     *     search: string,
+     *     modalidade: string,
+     *     estado_id: string,
+     *     tipo_organizacao: string,
+     *     importado: string,
+     *     de: string,
+     *     ate: string
+     * }  $filtros
+     * @return array<string, int|string>
+     */
+    private function buildRedirectQuery(Request $request, array $filtros): array
+    {
         $queryFiltros = array_filter($filtros, fn (string $valor): bool => $valor !== '');
+
         $perPage = (int) $request->input('per_page', 0);
         if (in_array($perPage, [10, 15, 25, 50, 100], true)) {
             $queryFiltros['per_page'] = $perPage;
         }
 
-        return redirect()
-            ->route('capf.inscritos.index', $queryFiltros)
-            ->with('success', $mensagem);
+        $page = (int) $request->input('page', 0);
+        if ($page > 1) {
+            $queryFiltros['page'] = $page;
+        }
+
+        return $queryFiltros;
     }
 
     /**
@@ -216,7 +399,7 @@ class CapfInscritoAdminController extends Controller
     private function extrairFiltros(Request $request): array
     {
         $importado = trim((string) $request->input('importado', ''));
-        if (! in_array($importado, ['', '0', '1'], true)) {
+        if (! in_array($importado, ['', '0', '1', 'rejeitado'], true)) {
             $importado = '';
         }
 
@@ -322,7 +505,15 @@ class CapfInscritoAdminController extends Controller
             )
             ->when(
                 $filtros['importado'] !== '',
-                fn (Builder $query) => $query->where('importado', $filtros['importado'] === '1')
+                function (Builder $query) use ($filtros): void {
+                    if ($filtros['importado'] === '1') {
+                        $query->where('importado', true);
+                    } elseif ($filtros['importado'] === 'rejeitado') {
+                        $query->where('rejeitado', true);
+                    } else {
+                        $query->where('importado', false)->where('rejeitado', false);
+                    }
+                }
             )
             ->when(
                 $filtros['de'] !== '',
@@ -354,14 +545,39 @@ class CapfInscritoAdminController extends Controller
             ])->filter()->implode(' · ');
 
             $importadoHtml = '<span class="badge bg-success-subtle text-success border border-success-subtle" title="'.e($detalhes).'">Importado</span>';
+            $acoesHtml = '<span class="text-muted small">—</span>';
+        } elseif ($inscrito->rejeitado) {
+            $detalhesRejeicao = collect([
+                $inscrito->rejeitado_em ? 'Rejeitado em '.$inscrito->rejeitado_em->format('d/m/Y H:i') : null,
+                $inscrito->rejeitadoPor?->name ? 'Por: '.$inscrito->rejeitadoPor->name : null,
+            ])->filter()->implode(' · ');
+
+            $importadoHtml = '<span class="badge bg-danger-subtle text-danger border border-danger-subtle" title="'.e($detalhesRejeicao).'">Rejeitado</span>';
+            $acoesHtml = '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 js-capf-restaurar"'
+                .' title="Desfazer rejeição"'
+                .' data-bs-toggle="modal" data-bs-target="#capfRestaurarModal"'
+                .' data-action="'.e(route('capf.inscritos.restaurar', $inscrito)).'"'
+                .' data-nome="'.e($inscrito->nome_completo).'"'
+                .' data-cpf="'.e($inscrito->cpf_formatado).'"'
+                .' data-email="'.e($inscrito->email).'"'
+                .'>Restaurar</button>';
         } else {
             $importadoHtml = '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">Não importado</span>';
+            $acoesHtml = '<button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 js-capf-rejeitar"'
+                .' title="Rejeitar inscrito"'
+                .' data-bs-toggle="modal" data-bs-target="#capfRejeitarModal"'
+                .' data-action="'.e(route('capf.inscritos.rejeitar', $inscrito)).'"'
+                .' data-nome="'.e($inscrito->nome_completo).'"'
+                .' data-cpf="'.e($inscrito->cpf_formatado).'"'
+                .' data-email="'.e($inscrito->email).'"'
+                .'>Rejeitar</button>';
         }
 
         return [
             'id' => $inscrito->id,
-            '_selectable' => ! $inscrito->importado,
+            '_selectable' => ! $inscrito->importado && ! $inscrito->rejeitado,
             'importado_badge' => $importadoHtml,
+            'acoes' => $acoesHtml,
             'nome_completo' => $inscrito->nome_completo,
             'cpf' => $inscrito->cpf_formatado,
             'data_nascimento' => $inscrito->data_nascimento_formatada,
