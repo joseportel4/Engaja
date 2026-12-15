@@ -193,10 +193,13 @@
   {{-- Barra contextual de seleção --}}
   <div id="capfSelectionBar" class="alert alert-light border shadow-sm d-none align-items-center justify-content-between flex-wrap gap-2 py-2 px-3 mb-3">
     <div class="small" id="capfSelectionSummaryText">
-      <strong id="capfSelectionCount">0</strong> inscrito(s) selecionado(s) nesta página para importação.
+      <strong id="capfSelectionCount">0</strong> inscrito(s) selecionado(s) nesta página.
     </div>
-    <div class="d-flex gap-2">
+    <div class="d-flex flex-wrap gap-2">
       <button type="button" class="btn btn-sm btn-outline-secondary" id="capfClearSelectionBtn">Limpar seleção</button>
+      <button type="button" class="btn btn-sm btn-danger" id="capfBarRejeitarBtn" data-bs-toggle="modal" data-bs-target="#capfRejeitarLoteModal">
+        <i class="bi bi-x-circle me-1"></i> <span id="capfBarRejeitarBtnText">Rejeitar selecionados</span>
+      </button>
       <button type="button" class="btn btn-sm btn-success" data-bs-toggle="modal" data-bs-target="#capfImportarModal">
         <i class="bi bi-cloud-arrow-up me-1"></i> <span id="capfBarImportBtnText">Importar selecionados</span>
       </button>
@@ -458,6 +461,48 @@
   </div>
 </div>
 
+{{-- Modal de Confirmação de Rejeição em Lote --}}
+<div class="modal fade" id="capfRejeitarLoteModal" tabindex="-1" aria-labelledby="capfRejeitarLoteModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form method="POST" action="{{ route('capf.inscritos.rejeitar-lote') }}" id="capfRejeitarLoteForm" class="modal-content">
+      @csrf
+      <input type="hidden" name="search" value="{{ $filtros['search'] }}">
+      <input type="hidden" name="modalidade" value="{{ $filtros['modalidade'] }}">
+      <input type="hidden" name="estado_id" value="{{ $filtros['estado_id'] }}">
+      <input type="hidden" name="tipo_organizacao" value="{{ $filtros['tipo_organizacao'] }}">
+      <input type="hidden" name="importado" value="{{ $filtros['importado'] }}">
+      <input type="hidden" name="de" value="{{ $filtros['de'] }}">
+      <input type="hidden" name="ate" value="{{ $filtros['ate'] }}">
+      <input type="hidden" name="per_page" value="{{ $perPage }}">
+      <input type="hidden" name="page" value="{{ $inscritos->currentPage() }}">
+      <input type="hidden" name="escopo" id="capfRejeitarLoteEscopo" value="selecionados">
+      <div id="capfRejeitarLoteIdsInputs"></div>
+
+      <div class="modal-header bg-danger text-white">
+        <h5 class="modal-title" id="capfRejeitarLoteModalLabel">
+          <i class="bi bi-exclamation-triangle me-1"></i> Confirmar rejeição em lote
+        </h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Fechar"></button>
+      </div>
+
+      <div class="modal-body">
+        <p class="mb-2" id="capfRejeitarLoteResumo"></p>
+        <p class="text-muted small mb-3 d-none" id="capfRejeitarLoteLista"></p>
+        <div class="alert alert-warning small mb-0">
+          Os registros selecionados permanecerão listados com o status <strong>Rejeitado</strong> e não serão incluídos nas importações para ações pedagógicas.
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+        <button type="submit" class="btn btn-danger" id="capfConfirmarRejeicaoLoteBtn">
+          <i class="bi bi-x-circle me-1"></i> Confirmar rejeição
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
 {{-- Modal de Confirmação de Rejeição --}}
 <div class="modal fade" id="capfRejeitarModal" tabindex="-1" aria-labelledby="capfRejeitarModalLabel" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered">
@@ -602,6 +647,7 @@ HTML;
     const selectionBar = document.getElementById('capfSelectionBar');
     const selectionSummaryText = document.getElementById('capfSelectionSummaryText');
     const barImportBtnText = document.getElementById('capfBarImportBtnText');
+    const barRejeitarBtnText = document.getElementById('capfBarRejeitarBtnText');
     const clearSelectionBtn = document.getElementById('capfClearSelectionBtn');
     const clearSelectionFooterBtn = document.getElementById('btnClearSelectionFooterCapf');
     const selectAllPageBtn = document.getElementById('btnSelectAllPageCapf');
@@ -612,11 +658,19 @@ HTML;
     const escopoSelecionados = document.getElementById('capfEscopoSelecionados');
     const escopoTodos = document.getElementById('capfEscopoTodos');
     const selectedIdsContainer = document.getElementById('capfSelectedIdsInputs');
+    const rejeitarLoteModal = document.getElementById('capfRejeitarLoteModal');
+    const rejeitarLoteForm = document.getElementById('capfRejeitarLoteForm');
+    const rejeitarLoteEscopo = document.getElementById('capfRejeitarLoteEscopo');
+    const rejeitarLoteIdsContainer = document.getElementById('capfRejeitarLoteIdsInputs');
+    const rejeitarLoteResumo = document.getElementById('capfRejeitarLoteResumo');
+    const rejeitarLoteLista = document.getElementById('capfRejeitarLoteLista');
+    const confirmarRejeicaoLoteBtn = document.getElementById('capfConfirmarRejeicaoLoteBtn');
     const importarForm = document.getElementById('capfImportarForm');
     const confirmarBtn = document.getElementById('capfConfirmarImportacaoBtn');
 
     const totalNaoImportadosGlobal = @json($totalNaoImportados);
     let selectedIds = [];
+    let selectedRowsData = [];
     let allPagesSelected = false;
     let isProgrammaticSelection = false;
 
@@ -640,9 +694,8 @@ HTML;
             }
         });
         isProgrammaticSelection = false;
-        selectedIds = api.getSelectedRows()
-            .filter((row) => row && row._selectable)
-            .map((row) => row.id);
+        selectedRowsData = api.getSelectedRows().filter((row) => row && row._selectable);
+        selectedIds = selectedRowsData.map((row) => row.id);
     };
 
     const syncSelectionUi = () => {
@@ -667,12 +720,13 @@ HTML;
 
         if (allPagesSelected) {
             if (selectionSummaryText) {
-                selectionSummaryText.innerHTML = `Todos os <strong>${totalNaoImportadosGlobal}</strong> inscrito(s) não importado(s) do filtro atual (<strong>todas as páginas</strong>) estão selecionados para importação.`;
+                selectionSummaryText.innerHTML = `Todos os <strong>${totalNaoImportadosGlobal}</strong> inscrito(s) não importado(s) do filtro atual (<strong>todas as páginas</strong>) estão selecionados.`;
             }
             const labelTodos = `Importar todos (${totalNaoImportadosGlobal})`;
             if (openBtnText) openBtnText.textContent = labelTodos;
             if (footerBtnText) footerBtnText.textContent = labelTodos;
             if (barImportBtnText) barImportBtnText.textContent = labelTodos;
+            if (barRejeitarBtnText) barRejeitarBtnText.textContent = `Rejeitar todos (${totalNaoImportadosGlobal})`;
 
             if (escopoSelecionados) escopoSelecionados.disabled = count === 0;
             if (escopoTodos && !escopoTodos.disabled) {
@@ -680,12 +734,13 @@ HTML;
             }
         } else {
             if (selectionSummaryText) {
-                selectionSummaryText.innerHTML = `<strong>${count}</strong> inscrito(s) selecionado(s) nesta página para importação.`;
+                selectionSummaryText.innerHTML = `<strong>${count}</strong> inscrito(s) selecionado(s) nesta página.`;
             }
             const labelSel = count > 0 ? `Importar selecionados (${count})` : 'Importar para Ação Pedagógica';
             if (openBtnText) openBtnText.textContent = labelSel;
             if (footerBtnText) footerBtnText.textContent = labelSel;
             if (barImportBtnText) barImportBtnText.textContent = count > 0 ? `Importar selecionados (${count})` : 'Importar selecionados';
+            if (barRejeitarBtnText) barRejeitarBtnText.textContent = count > 0 ? `Rejeitar selecionados (${count})` : 'Rejeitar selecionados';
 
             if (escopoSelecionados) {
                 escopoSelecionados.disabled = count === 0;
@@ -697,15 +752,23 @@ HTML;
             }
         }
 
-        if (selectedIdsContainer) {
-            selectedIdsContainer.innerHTML = '';
+        const fillIdsInputs = (container) => {
+            if (!container) return;
+            container.innerHTML = '';
             selectedIds.forEach((id) => {
                 const input = document.createElement('input');
                 input.type = 'hidden';
                 input.name = 'ids[]';
                 input.value = String(id);
-                selectedIdsContainer.appendChild(input);
+                container.appendChild(input);
             });
+        };
+
+        fillIdsInputs(selectedIdsContainer);
+        fillIdsInputs(rejeitarLoteIdsContainer);
+
+        if (rejeitarLoteEscopo) {
+            rejeitarLoteEscopo.value = allPagesSelected ? 'todos' : 'selecionados';
         }
     };
 
@@ -714,15 +777,15 @@ HTML;
         isProgrammaticSelection = true;
         gridEl?._agGridApi?.deselectAll();
         isProgrammaticSelection = false;
+        selectedRowsData = [];
         selectedIds = [];
         syncSelectionUi();
     };
 
     gridEl?.addEventListener('datatable:selection-changed', (event) => {
         const rows = event.detail?.rows || [];
-        selectedIds = rows
-            .filter((row) => row && row._selectable)
-            .map((row) => row.id);
+        selectedRowsData = rows.filter((row) => row && row._selectable);
+        selectedIds = selectedRowsData.map((row) => row.id);
 
         // Se o usuário desmarcar algum item manualmente enquanto "todas as páginas" estava ativo,
         // volta para seleção explícita dos itens marcados na página.
@@ -759,6 +822,49 @@ HTML;
         if (confirmarBtn) {
             confirmarBtn.disabled = true;
             confirmarBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Importando...';
+        }
+    });
+
+    rejeitarLoteModal?.addEventListener('show.bs.modal', () => {
+        if (allPagesSelected) {
+            if (rejeitarLoteResumo) {
+                rejeitarLoteResumo.innerHTML = `Deseja marcar todos os <strong>${totalNaoImportadosGlobal}</strong> inscrito(s) não importado(s) do filtro atual (<strong>todas as páginas</strong>) como <strong>rejeitados</strong>?`;
+            }
+            if (rejeitarLoteLista) {
+                rejeitarLoteLista.textContent = '';
+                rejeitarLoteLista.classList.add('d-none');
+            }
+        } else {
+            const count = selectedIds.length;
+            if (rejeitarLoteResumo) {
+                rejeitarLoteResumo.innerHTML = `Deseja marcar <strong>${count}</strong> inscrito(s) selecionado(s) como <strong>rejeitado(s)</strong>?`;
+            }
+            if (rejeitarLoteLista) {
+                const nomes = selectedRowsData.map((row) => row.nome_completo).filter(Boolean);
+                if (nomes.length > 0) {
+                    const exibidos = nomes.slice(0, 5);
+                    const restante = nomes.length - exibidos.length;
+                    rejeitarLoteLista.textContent = restante > 0
+                        ? `${exibidos.join(', ')} e mais ${restante}.`
+                        : exibidos.join(', ');
+                    rejeitarLoteLista.classList.remove('d-none');
+                } else {
+                    rejeitarLoteLista.textContent = '';
+                    rejeitarLoteLista.classList.add('d-none');
+                }
+            }
+        }
+
+        if (confirmarRejeicaoLoteBtn) {
+            confirmarRejeicaoLoteBtn.disabled = !allPagesSelected && selectedIds.length === 0;
+            confirmarRejeicaoLoteBtn.innerHTML = '<i class="bi bi-x-circle me-1"></i> Confirmar rejeição';
+        }
+    });
+
+    rejeitarLoteForm?.addEventListener('submit', () => {
+        if (confirmarRejeicaoLoteBtn) {
+            confirmarRejeicaoLoteBtn.disabled = true;
+            confirmarRejeicaoLoteBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Rejeitando...';
         }
     });
 

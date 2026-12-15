@@ -200,6 +200,67 @@ class CapfInscritoAdminController extends Controller
             ->with('success', sprintf('Inscrito "%s" marcado como rejeitado.', $capfParticipante->nome_completo));
     }
 
+    public function rejeitarLote(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'escopo' => ['required', 'string', Rule::in(['selecionados', 'todos'])],
+            'ids' => ['required_if:escopo,selecionados', 'array'],
+            'ids.*' => ['integer', 'exists:capf_participantes,id'],
+        ], [
+            'escopo.required' => 'Escolha quais inscritos deseja rejeitar.',
+            'escopo.in' => 'Escopo de rejeição inválido.',
+            'ids.required_if' => 'Selecione ao menos um inscrito não importado na tabela.',
+        ]);
+
+        $filtros = $this->extrairFiltros($request);
+        $redirectQuery = $this->buildRedirectQuery($request, $filtros);
+
+        $quantidadeRejeitada = DB::transaction(function () use ($validated, $filtros, $request): int {
+            if ($validated['escopo'] === 'selecionados') {
+                $ids = array_values(array_unique(array_map('intval', $validated['ids'] ?? [])));
+
+                $idsElegiveis = CapfParticipante::query()
+                    ->whereIn('id', $ids)
+                    ->where('importado', false)
+                    ->where('rejeitado', false)
+                    ->lockForUpdate()
+                    ->pluck('id')
+                    ->all();
+            } else {
+                $idsElegiveis = $this->buildFilteredQuery($filtros)
+                    ->where('importado', false)
+                    ->where('rejeitado', false)
+                    ->lockForUpdate()
+                    ->pluck('id')
+                    ->all();
+            }
+
+            if ($idsElegiveis === []) {
+                return 0;
+            }
+
+            CapfParticipante::query()
+                ->whereIn('id', $idsElegiveis)
+                ->update([
+                    'rejeitado' => true,
+                    'rejeitado_em' => now(),
+                    'rejeitado_por_user_id' => $request->user()?->id,
+                ]);
+
+            return count($idsElegiveis);
+        });
+
+        if ($quantidadeRejeitada === 0) {
+            return redirect()
+                ->route('capf.inscritos.index', $redirectQuery)
+                ->withErrors(['rejeitar' => 'Nenhum inscrito pendente elegível para rejeição foi encontrado para a seleção informada.']);
+        }
+
+        return redirect()
+            ->route('capf.inscritos.index', $redirectQuery)
+            ->with('success', sprintf('%d inscrito(s) marcado(s) como rejeitado(s).', $quantidadeRejeitada));
+    }
+
     public function restaurar(Request $request, CapfParticipante $capfParticipante): RedirectResponse
     {
         $filtros = $this->extrairFiltros($request);

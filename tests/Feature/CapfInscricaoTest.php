@@ -926,4 +926,126 @@ class CapfInscricaoTest extends TestCase
         $this->assertSame('Não', $rowPendente[$rejeitadoIndex]);
         $this->assertSame('', $rowPendente[$rejeitadoEmIndex]);
     }
+
+    public function test_rejeicao_em_lote_selecionados_marca_apenas_os_selecionados_pendentes(): void
+    {
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        $admin = User::factory()->create();
+        $admin->assignRole('administrador');
+
+        $sel1 = CapfParticipante::factory()->create([
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            'importado' => false,
+            'rejeitado' => false,
+        ]);
+
+        $sel2 = CapfParticipante::factory()->create([
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            'importado' => false,
+            'rejeitado' => false,
+        ]);
+
+        $naoSelecionado = CapfParticipante::factory()->create([
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            'importado' => false,
+            'rejeitado' => false,
+        ]);
+
+        $jaImportado = CapfParticipante::factory()->create([
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            'importado' => true,
+            'importado_em' => now(),
+            'rejeitado' => false,
+        ]);
+
+        $this->actingAs($admin)
+            ->get(route('capf.inscritos.index'))
+            ->assertOk()
+            ->assertSee('capfBarRejeitarBtn', false)
+            ->assertSee('capfRejeitarLoteModal', false);
+
+        $this->actingAs($admin)
+            ->post(route('capf.inscritos.rejeitar-lote'), [
+                'escopo' => 'selecionados',
+                'ids' => [$sel1->id, $sel2->id, $jaImportado->id],
+                'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            ])
+            ->assertRedirect(route('capf.inscritos.index', [
+                'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            ]))
+            ->assertSessionHas('success', '2 inscrito(s) marcado(s) como rejeitado(s).');
+
+        $this->assertTrue($sel1->fresh()->rejeitado);
+        $this->assertSame($admin->id, $sel1->fresh()->rejeitado_por_user_id);
+        $this->assertTrue($sel2->fresh()->rejeitado);
+        $this->assertFalse($naoSelecionado->fresh()->rejeitado);
+        $this->assertFalse($jaImportado->fresh()->rejeitado);
+
+        $this->actingAs($admin)
+            ->post(route('capf.inscritos.rejeitar-lote'), [
+                'escopo' => 'selecionados',
+                'ids' => [$jaImportado->id],
+            ])
+            ->assertRedirect(route('capf.inscritos.index'))
+            ->assertSessionHasErrors(['rejeitar']);
+    }
+
+    public function test_rejeicao_em_lote_todos_respeita_filtros_e_controle_de_acesso(): void
+    {
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        Role::firstOrCreate(['name' => 'participante', 'guard_name' => 'web']);
+
+        $admin = User::factory()->create();
+        $admin->assignRole('administrador');
+
+        $participanteUser = User::factory()->create();
+        $participanteUser->assignRole('participante');
+
+        $interativa = CapfParticipante::factory()->create([
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            'importado' => false,
+            'rejeitado' => false,
+        ]);
+
+        $autoformacao = CapfParticipante::factory()->create([
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'modalidade' => CapfParticipante::MODALIDADE_AUTOFORMACAO,
+            'importado' => false,
+            'rejeitado' => false,
+        ]);
+
+        $this->post(route('capf.inscritos.rejeitar-lote'), [
+            'escopo' => 'todos',
+        ])->assertRedirect(route('login'));
+
+        $this->actingAs($participanteUser)
+            ->post(route('capf.inscritos.rejeitar-lote'), [
+                'escopo' => 'todos',
+            ])
+            ->assertForbidden();
+
+        $this->actingAs($admin)
+            ->post(route('capf.inscritos.rejeitar-lote'), [
+                'escopo' => 'todos',
+                'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            ])
+            ->assertRedirect(route('capf.inscritos.index', [
+                'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            ]))
+            ->assertSessionHas('success', '1 inscrito(s) marcado(s) como rejeitado(s).');
+
+        $this->assertTrue($interativa->fresh()->rejeitado);
+        $this->assertFalse($autoformacao->fresh()->rejeitado);
+    }
 }
