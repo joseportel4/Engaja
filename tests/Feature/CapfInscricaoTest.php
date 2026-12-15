@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Exports\CapfParticipantesExport;
 use App\Models\Atividade;
 use App\Models\CapfParticipante;
 use App\Models\Estado;
@@ -587,5 +588,342 @@ class CapfInscricaoTest extends TestCase
             ->get(route('capf.inscritos.index', ['per_page' => 10, 'page' => 2]))
             ->assertOk()
             ->assertSee('página 2 de 2');
+    }
+
+    public function test_usuario_autorizado_pode_rejeitar_inscrito_pendente_e_card_exibe_contagem_de_rejeitados(): void
+    {
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        $admin = User::factory()->create();
+        $admin->assignRole('administrador');
+
+        $pendente = CapfParticipante::factory()->create([
+            'nome_completo' => 'Participante Valido Teste',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            'importado' => false,
+            'rejeitado' => false,
+        ]);
+
+        $paraRejeitar = CapfParticipante::factory()->create([
+            'nome_completo' => 'Usuario Cadastro Teste',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            'importado' => false,
+            'rejeitado' => false,
+        ]);
+
+        $this->actingAs($admin)
+            ->patch(route('capf.inscritos.rejeitar', $paraRejeitar), [
+                'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            ])
+            ->assertRedirect(route('capf.inscritos.index', [
+                'modalidade' => CapfParticipante::MODALIDADE_INTERATIVA,
+            ]))
+            ->assertSessionHas('success');
+
+        $paraRejeitar->refresh();
+
+        $this->assertTrue($paraRejeitar->rejeitado);
+        $this->assertNotNull($paraRejeitar->rejeitado_em);
+        $this->assertSame($admin->id, $paraRejeitar->rejeitado_por_user_id);
+        $this->assertFalse($paraRejeitar->importado);
+
+        $response = $this->actingAs($admin)
+            ->get(route('capf.inscritos.index'))
+            ->assertOk()
+            ->assertViewHas('totalFiltrado', 2)
+            ->assertViewHas('totalNaoImportados', 1)
+            ->assertViewHas('totalImportados', 0)
+            ->assertViewHas('totalRejeitados', 1)
+            ->assertSee('Rejeitados')
+            ->assertSee('capfRejeitarModal', false)
+            ->assertSee('Selecionar todos (todas as páginas — 1)');
+
+        $content = $response->getContent();
+        $this->assertIsString($content);
+        $this->assertStringContainsString('js-capf-rejeitar', $content);
+        $this->assertStringContainsString('js-capf-restaurar', $content);
+
+        preg_match('/data-rows="([^"]+)"/', $content, $matches);
+        $this->assertNotEmpty($matches[1] ?? null);
+
+        $rows = collect(json_decode(html_entity_decode($matches[1], ENT_QUOTES, 'UTF-8'), true, 512, JSON_THROW_ON_ERROR))
+            ->keyBy('id');
+
+        $this->assertTrue($rows[$pendente->id]['_selectable']);
+        $this->assertStringContainsString(route('capf.inscritos.rejeitar', $pendente), $rows[$pendente->id]['acoes']);
+
+        $this->assertFalse($rows[$paraRejeitar->id]['_selectable']);
+        $this->assertStringContainsString('Rejeitado', $rows[$paraRejeitar->id]['importado_badge']);
+        $this->assertStringContainsString(route('capf.inscritos.restaurar', $paraRejeitar), $rows[$paraRejeitar->id]['acoes']);
+    }
+
+    public function test_inscrito_rejeitado_nao_pode_ser_importado_nem_selecionado_nem_em_lote(): void
+    {
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        Role::firstOrCreate(['name' => 'participante', 'guard_name' => 'web']);
+
+        $admin = User::factory()->create();
+        $admin->assignRole('administrador');
+
+        $evento = Evento::factory()->create(['nome' => 'CAPF 2027 - Turma B']);
+        Atividade::factory()->create(['evento_id' => $evento->id, 'descricao' => 'Momento Único']);
+
+        $rejeitado = CapfParticipante::factory()->create([
+            'nome_completo' => 'Cadastro De Teste Rejeitado',
+            'email' => 'rejeitado.capf@exemplo.org',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'importado' => false,
+            'rejeitado' => true,
+            'rejeitado_em' => now(),
+            'rejeitado_por_user_id' => $admin->id,
+        ]);
+
+        $pendente = CapfParticipante::factory()->create([
+            'nome_completo' => 'Inscrito Elegivel Importacao',
+            'email' => 'elegivel.capf@exemplo.org',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'importado' => false,
+            'rejeitado' => false,
+        ]);
+
+        $this->actingAs($admin)
+            ->post(route('capf.inscritos.importar'), [
+                'evento_id' => $evento->id,
+                'escopo' => 'selecionados',
+                'ids' => [$rejeitado->id],
+            ])
+            ->assertSessionHasErrors(['ids']);
+
+        $this->actingAs($admin)
+            ->post(route('capf.inscritos.importar'), [
+                'evento_id' => $evento->id,
+                'escopo' => 'todos',
+            ])
+            ->assertRedirect(route('capf.inscritos.index'))
+            ->assertSessionHas('success');
+
+        $rejeitado->refresh();
+        $pendente->refresh();
+
+        $this->assertFalse($rejeitado->importado);
+        $this->assertTrue($rejeitado->rejeitado);
+        $this->assertNull($rejeitado->participante_id);
+        $this->assertDatabaseMissing('users', ['email' => 'rejeitado.capf@exemplo.org']);
+
+        $this->assertTrue($pendente->importado);
+        $this->assertFalse($pendente->rejeitado);
+        $this->assertNotNull($pendente->participante_id);
+    }
+
+    public function test_nao_permite_rejeitar_inscrito_ja_importado_ou_ja_rejeitado(): void
+    {
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        $admin = User::factory()->create();
+        $admin->assignRole('administrador');
+
+        $importado = CapfParticipante::factory()->create([
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'importado' => true,
+            'importado_em' => now(),
+            'rejeitado' => false,
+        ]);
+
+        $jaRejeitado = CapfParticipante::factory()->create([
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'importado' => false,
+            'rejeitado' => true,
+            'rejeitado_em' => now(),
+            'rejeitado_por_user_id' => $admin->id,
+        ]);
+
+        $this->actingAs($admin)
+            ->patch(route('capf.inscritos.rejeitar', $importado))
+            ->assertRedirect(route('capf.inscritos.index'))
+            ->assertSessionHasErrors(['rejeitar']);
+
+        $importado->refresh();
+        $this->assertFalse($importado->rejeitado);
+        $this->assertNull($importado->rejeitado_em);
+
+        $this->actingAs($admin)
+            ->patch(route('capf.inscritos.rejeitar', $jaRejeitado))
+            ->assertRedirect(route('capf.inscritos.index'))
+            ->assertSessionHasErrors(['rejeitar']);
+    }
+
+    public function test_filtro_de_status_separa_pendentes_importados_e_rejeitados(): void
+    {
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        $admin = User::factory()->create();
+        $admin->assignRole('administrador');
+
+        CapfParticipante::factory()->create([
+            'nome_completo' => 'Status Pendente Exemplo',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'importado' => false,
+            'rejeitado' => false,
+        ]);
+
+        CapfParticipante::factory()->create([
+            'nome_completo' => 'Status Importado Exemplo',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'importado' => true,
+            'importado_em' => now(),
+            'rejeitado' => false,
+        ]);
+
+        CapfParticipante::factory()->create([
+            'nome_completo' => 'Status Rejeitado Exemplo',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'importado' => false,
+            'rejeitado' => true,
+            'rejeitado_em' => now(),
+        ]);
+
+        $this->actingAs($admin)
+            ->get(route('capf.inscritos.index', ['importado' => '0']))
+            ->assertOk()
+            ->assertSee('Status Pendente Exemplo')
+            ->assertDontSee('Status Importado Exemplo')
+            ->assertDontSee('Status Rejeitado Exemplo');
+
+        $this->actingAs($admin)
+            ->get(route('capf.inscritos.index', ['importado' => 'rejeitado']))
+            ->assertOk()
+            ->assertSee('Status Rejeitado Exemplo')
+            ->assertDontSee('Status Pendente Exemplo')
+            ->assertDontSee('Status Importado Exemplo');
+    }
+
+    public function test_pode_desfazer_rejeicao_e_importar_inscrito_restaurado(): void
+    {
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        Role::firstOrCreate(['name' => 'participante', 'guard_name' => 'web']);
+
+        $admin = User::factory()->create();
+        $admin->assignRole('administrador');
+
+        $evento = Evento::factory()->create(['nome' => 'CAPF 2027 - Restauração']);
+        Atividade::factory()->create(['evento_id' => $evento->id]);
+
+        $inscrito = CapfParticipante::factory()->create([
+            'nome_completo' => 'Inscrito Restaurado Teste',
+            'email' => 'restaurado.capf@exemplo.org',
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'importado' => false,
+            'rejeitado' => true,
+            'rejeitado_em' => now(),
+            'rejeitado_por_user_id' => $admin->id,
+        ]);
+
+        $this->actingAs($admin)
+            ->patch(route('capf.inscritos.restaurar', $inscrito))
+            ->assertRedirect(route('capf.inscritos.index'))
+            ->assertSessionHas('success');
+
+        $inscrito->refresh();
+        $this->assertFalse($inscrito->rejeitado);
+        $this->assertNull($inscrito->rejeitado_em);
+        $this->assertNull($inscrito->rejeitado_por_user_id);
+
+        $this->actingAs($admin)
+            ->patch(route('capf.inscritos.restaurar', $inscrito))
+            ->assertRedirect(route('capf.inscritos.index'))
+            ->assertSessionHasErrors(['rejeitar']);
+
+        $this->actingAs($admin)
+            ->post(route('capf.inscritos.importar'), [
+                'evento_id' => $evento->id,
+                'escopo' => 'selecionados',
+                'ids' => [$inscrito->id],
+            ])
+            ->assertRedirect(route('capf.inscritos.index'))
+            ->assertSessionHas('success');
+
+        $inscrito->refresh();
+        $this->assertTrue($inscrito->importado);
+        $this->assertFalse($inscrito->rejeitado);
+    }
+
+    public function test_rejeicao_e_restauracao_restritas_a_perfis_autorizados(): void
+    {
+        $inscrito = CapfParticipante::factory()->create([
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'importado' => false,
+            'rejeitado' => false,
+        ]);
+
+        $this->patch(route('capf.inscritos.rejeitar', $inscrito))->assertRedirect(route('login'));
+        $this->patch(route('capf.inscritos.restaurar', $inscrito))->assertRedirect(route('login'));
+
+        Role::firstOrCreate(['name' => 'participante', 'guard_name' => 'web']);
+        $participanteUser = User::factory()->create();
+        $participanteUser->assignRole('participante');
+
+        $this->actingAs($participanteUser)
+            ->patch(route('capf.inscritos.rejeitar', $inscrito))
+            ->assertForbidden();
+
+        $this->actingAs($participanteUser)
+            ->patch(route('capf.inscritos.restaurar', $inscrito))
+            ->assertForbidden();
+
+        Role::firstOrCreate(['name' => 'articulador', 'guard_name' => 'web']);
+        $articulador = User::factory()->create();
+        $articulador->assignRole('articulador');
+
+        $this->actingAs($articulador)
+            ->patch(route('capf.inscritos.rejeitar', $inscrito))
+            ->assertRedirect(route('capf.inscritos.index'))
+            ->assertSessionHas('success');
+
+        $this->assertTrue($inscrito->fresh()->rejeitado);
+    }
+
+    public function test_exportacao_inclui_colunas_de_rejeicao(): void
+    {
+        $rejeitadoEm = now()->setSeconds(0);
+        $rejeitado = CapfParticipante::factory()->create([
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'rejeitado' => true,
+            'rejeitado_em' => $rejeitadoEm,
+        ]);
+
+        $pendente = CapfParticipante::factory()->create([
+            'estado_id' => $this->estado->id,
+            'municipio_id' => $this->municipio->id,
+            'rejeitado' => false,
+            'rejeitado_em' => null,
+        ]);
+
+        $export = new CapfParticipantesExport(CapfParticipante::query());
+        $headings = $export->headings();
+
+        $this->assertContains('Rejeitado', $headings);
+        $this->assertContains('Rejeitado em', $headings);
+
+        $rejeitadoIndex = array_search('Rejeitado', $headings, true);
+        $rejeitadoEmIndex = array_search('Rejeitado em', $headings, true);
+
+        $rowRejeitado = $export->map($rejeitado);
+        $rowPendente = $export->map($pendente);
+
+        $this->assertSame('Sim', $rowRejeitado[$rejeitadoIndex]);
+        $this->assertSame($rejeitadoEm->format('d/m/Y H:i'), $rowRejeitado[$rejeitadoEmIndex]);
+        $this->assertSame('Não', $rowPendente[$rejeitadoIndex]);
+        $this->assertSame('', $rowPendente[$rejeitadoEmIndex]);
     }
 }

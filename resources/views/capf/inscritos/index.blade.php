@@ -40,7 +40,7 @@
 
   @if ($errors->any())
     <div class="alert alert-danger alert-dismissible fade show" role="alert">
-      <strong>Não foi possível concluir a importação:</strong>
+      <strong>Não foi possível concluir a operação:</strong>
       <ul class="mb-0 mt-1">
         @foreach ($errors->all() as $erro)
           <li>{{ $erro }}</li>
@@ -51,8 +51,8 @@
   @endif
 
   {{-- Resumo quantitativo --}}
-  <div class="row g-3 mb-3">
-    <div class="col-md-3 col-6">
+  <div class="row row-cols-2 row-cols-md-3 row-cols-xl-5 g-3 mb-3">
+    <div class="col">
       <div class="card shadow-sm h-100 border-0">
         <div class="card-body">
           <div class="text-muted small text-uppercase fw-semibold">Total de inscritos</div>
@@ -60,7 +60,7 @@
         </div>
       </div>
     </div>
-    <div class="col-md-3 col-6">
+    <div class="col">
       <div class="card shadow-sm h-100 border-0">
         <div class="card-body">
           <div class="text-muted small text-uppercase fw-semibold">Não importados</div>
@@ -68,7 +68,7 @@
         </div>
       </div>
     </div>
-    <div class="col-md-3 col-6">
+    <div class="col">
       <div class="card shadow-sm h-100 border-0">
         <div class="card-body">
           <div class="text-muted small text-uppercase fw-semibold">Importados</div>
@@ -76,7 +76,15 @@
         </div>
       </div>
     </div>
-    <div class="col-md-3 col-6">
+    <div class="col">
+      <div class="card shadow-sm h-100 border-0">
+        <div class="card-body">
+          <div class="text-muted small text-uppercase fw-semibold">Rejeitados</div>
+          <div class="h3 fw-bold text-danger mb-0 mt-1">{{ number_format($totalRejeitados, 0, ',', '.') }}</div>
+        </div>
+      </div>
+    </div>
+    <div class="col">
       <div class="card shadow-sm h-100 border-0">
         <div class="card-body">
           <div class="text-muted small text-uppercase fw-semibold">Modalidades</div>
@@ -110,11 +118,12 @@
         </div>
 
         <div class="col-lg-2 col-md-6">
-          <label for="filtro_importado" class="form-label small fw-semibold">Importação</label>
+          <label for="filtro_importado" class="form-label small fw-semibold">Status</label>
           <select id="filtro_importado" name="importado" class="form-select form-select-sm">
             <option value="" @selected($filtros['importado'] === '')>Todos</option>
             <option value="0" @selected($filtros['importado'] === '0')>Não importados</option>
             <option value="1" @selected($filtros['importado'] === '1')>Apenas importados</option>
+            <option value="rejeitado" @selected($filtros['importado'] === 'rejeitado')>Apenas rejeitados</option>
           </select>
         </div>
 
@@ -196,7 +205,8 @@
 
   @php
       $columns = [
-          ['field' => 'importado_badge', 'headerName' => 'Importado', 'minWidth' => 140, 'flex' => 1, 'html' => true],
+          ['field' => 'importado_badge', 'headerName' => 'Status', 'minWidth' => 125, 'flex' => 1, 'html' => true],
+          ['field' => 'acoes', 'headerName' => 'Ações', 'minWidth' => 95, 'flex' => 0.8, 'align' => 'center', 'html' => true],
           ['field' => 'nome_completo', 'headerName' => 'Nome completo', 'minWidth' => 210, 'flex' => 2],
           ['field' => 'cpf', 'headerName' => 'CPF', 'minWidth' => 135, 'flex' => 1],
           ['field' => 'data_nascimento', 'headerName' => 'Nascimento', 'minWidth' => 115, 'flex' => 1],
@@ -223,13 +233,37 @@
               ])->filter()->implode(' · ');
 
               $importadoHtml = '<span class="badge bg-success-subtle text-success border border-success-subtle" title="'.e($detalhes).'">Importado</span>';
+              $acoesHtml = '<span class="text-muted small">—</span>';
+          } elseif ($inscrito->rejeitado) {
+              $detalhesRejeicao = collect([
+                  $inscrito->rejeitado_em ? 'Rejeitado em '.$inscrito->rejeitado_em->format('d/m/Y H:i') : null,
+                  $inscrito->rejeitadoPor?->name ? 'Por: '.$inscrito->rejeitadoPor->name : null,
+              ])->filter()->implode(' · ');
+
+              $importadoHtml = '<span class="badge bg-danger-subtle text-danger border border-danger-subtle" title="'.e($detalhesRejeicao).'">Rejeitado</span>';
+              $acoesHtml = '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 js-capf-restaurar"'
+                  .' title="Desfazer rejeição"'
+                  .' data-bs-toggle="modal" data-bs-target="#capfRestaurarModal"'
+                  .' data-action="'.e(route('capf.inscritos.restaurar', $inscrito)).'"'
+                  .' data-nome="'.e($inscrito->nome_completo).'"'
+                  .' data-cpf="'.e($inscrito->cpf_formatado).'"'
+                  .' data-email="'.e($inscrito->email).'"'
+                  .'>Restaurar</button>';
           } else {
               $importadoHtml = '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">Não importado</span>';
+              $acoesHtml = '<button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 js-capf-rejeitar"'
+                  .' title="Rejeitar inscrito"'
+                  .' data-bs-toggle="modal" data-bs-target="#capfRejeitarModal"'
+                  .' data-action="'.e(route('capf.inscritos.rejeitar', $inscrito)).'"'
+                  .' data-nome="'.e($inscrito->nome_completo).'"'
+                  .' data-cpf="'.e($inscrito->cpf_formatado).'"'
+                  .' data-email="'.e($inscrito->email).'"'
+                  .'>Rejeitar</button>';
           }
 
           return [
               'id' => $inscrito->id,
-              '_selectable' => ! $inscrito->importado,
+              '_selectable' => ! $inscrito->importado && ! $inscrito->rejeitado,
               'importado_badge' => $importadoHtml,
               'nome_completo' => $inscrito->nome_completo,
               'cpf' => $inscrito->cpf_formatado,
@@ -241,6 +275,7 @@
               'organizacao' => $inscrito->organizacao,
               'modalidade_badge' => '<span class="badge '.$badgeClass.'">'.e($inscrito->modalidade_label).'</span>',
               'created_at' => $inscrito->created_at?->format('d/m/Y H:i') ?? '-',
+              'acoes' => $acoesHtml,
           ];
       })->values();
   @endphp
@@ -354,7 +389,7 @@
                   Apenas os inscritos selecionados (<span id="capfModalSelectedCount">0</span>)
                 </span>
                 <span class="text-muted small">
-                  Marque os checkboxes na tabela para escolher participantes específicos. Registros já importados ficam bloqueados.
+                  Marque os checkboxes na tabela para escolher participantes específicos. Registros já importados ou rejeitados ficam bloqueados.
                 </span>
               </span>
             </label>
@@ -374,7 +409,7 @@
                   Todos os não importados do filtro atual ({{ number_format($totalNaoImportados, 0, ',', '.') }})
                 </span>
                 <span class="text-muted small">
-                  Importa todos os registros pendentes que atendem aos filtros ativos na tela (todas as páginas).
+                  Importa todos os registros pendentes (não importados e não rejeitados) que atendem aos filtros ativos na tela (todas as páginas).
                 </span>
               </span>
             </label>
@@ -417,6 +452,87 @@
         <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
         <button type="submit" class="btn btn-success" id="capfConfirmarImportacaoBtn" @disabled($totalNaoImportados === 0)>
           <i class="bi bi-cloud-arrow-up me-1"></i> Confirmar importação
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+{{-- Modal de Confirmação de Rejeição --}}
+<div class="modal fade" id="capfRejeitarModal" tabindex="-1" aria-labelledby="capfRejeitarModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form method="POST" action="" id="capfRejeitarForm" class="modal-content">
+      @csrf
+      @method('PATCH')
+      <input type="hidden" name="search" value="{{ $filtros['search'] }}">
+      <input type="hidden" name="modalidade" value="{{ $filtros['modalidade'] }}">
+      <input type="hidden" name="estado_id" value="{{ $filtros['estado_id'] }}">
+      <input type="hidden" name="tipo_organizacao" value="{{ $filtros['tipo_organizacao'] }}">
+      <input type="hidden" name="importado" value="{{ $filtros['importado'] }}">
+      <input type="hidden" name="de" value="{{ $filtros['de'] }}">
+      <input type="hidden" name="ate" value="{{ $filtros['ate'] }}">
+      <input type="hidden" name="per_page" value="{{ $perPage }}">
+      <input type="hidden" name="page" value="{{ $inscritos->currentPage() }}">
+
+      <div class="modal-header bg-danger text-white">
+        <h5 class="modal-title" id="capfRejeitarModalLabel">
+          <i class="bi bi-exclamation-triangle me-1"></i> Confirmar rejeição
+        </h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Fechar"></button>
+      </div>
+
+      <div class="modal-body">
+        <p class="mb-2">
+          Deseja marcar <strong id="capfRejeitarNome"></strong> como <strong>rejeitado</strong>?
+        </p>
+        <p class="text-muted small mb-3" id="capfRejeitarDetalhes"></p>
+        <div class="alert alert-warning small mb-0">
+          O registro permanecerá visível na listagem com o status <strong>Rejeitado</strong> e não será incluído nas importações para ações pedagógicas.
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+        <button type="submit" class="btn btn-danger" id="capfConfirmarRejeicaoBtn">
+          <i class="bi bi-x-circle me-1"></i> Confirmar rejeição
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+{{-- Modal de Confirmação de Restauração --}}
+<div class="modal fade" id="capfRestaurarModal" tabindex="-1" aria-labelledby="capfRestaurarModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form method="POST" action="" id="capfRestaurarForm" class="modal-content">
+      @csrf
+      @method('PATCH')
+      <input type="hidden" name="search" value="{{ $filtros['search'] }}">
+      <input type="hidden" name="modalidade" value="{{ $filtros['modalidade'] }}">
+      <input type="hidden" name="estado_id" value="{{ $filtros['estado_id'] }}">
+      <input type="hidden" name="tipo_organizacao" value="{{ $filtros['tipo_organizacao'] }}">
+      <input type="hidden" name="importado" value="{{ $filtros['importado'] }}">
+      <input type="hidden" name="de" value="{{ $filtros['de'] }}">
+      <input type="hidden" name="ate" value="{{ $filtros['ate'] }}">
+      <input type="hidden" name="per_page" value="{{ $perPage }}">
+      <input type="hidden" name="page" value="{{ $inscritos->currentPage() }}">
+
+      <div class="modal-header bg-engaja text-white">
+        <h5 class="modal-title" id="capfRestaurarModalLabel">Desfazer rejeição</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Fechar"></button>
+      </div>
+
+      <div class="modal-body">
+        <p class="mb-2">
+          Deseja desfazer a rejeição de <strong id="capfRestaurarNome"></strong>?
+        </p>
+        <p class="text-muted small mb-0" id="capfRestaurarDetalhes"></p>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+        <button type="submit" class="btn btn-engaja" id="capfConfirmarRestauracaoBtn">
+          <i class="bi bi-arrow-counterclockwise me-1"></i> Confirmar restauração
         </button>
       </div>
     </form>
@@ -643,6 +759,72 @@ HTML;
         if (confirmarBtn) {
             confirmarBtn.disabled = true;
             confirmarBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Importando...';
+        }
+    });
+
+    const rejeitarModal = document.getElementById('capfRejeitarModal');
+    const rejeitarForm = document.getElementById('capfRejeitarForm');
+    const rejeitarNome = document.getElementById('capfRejeitarNome');
+    const rejeitarDetalhes = document.getElementById('capfRejeitarDetalhes');
+    const confirmarRejeicaoBtn = document.getElementById('capfConfirmarRejeicaoBtn');
+
+    rejeitarModal?.addEventListener('show.bs.modal', (event) => {
+        const trigger = event.relatedTarget;
+        if (!(trigger instanceof HTMLElement)) return;
+
+        if (rejeitarForm) {
+            rejeitarForm.action = trigger.dataset.action || '';
+        }
+        if (rejeitarNome) {
+            rejeitarNome.textContent = trigger.dataset.nome || '';
+        }
+        if (rejeitarDetalhes) {
+            const partes = [trigger.dataset.cpf, trigger.dataset.email].filter(Boolean);
+            rejeitarDetalhes.textContent = partes.join(' · ');
+        }
+        if (confirmarRejeicaoBtn) {
+            confirmarRejeicaoBtn.disabled = false;
+            confirmarRejeicaoBtn.innerHTML = '<i class="bi bi-x-circle me-1"></i> Confirmar rejeição';
+        }
+    });
+
+    rejeitarForm?.addEventListener('submit', () => {
+        if (confirmarRejeicaoBtn) {
+            confirmarRejeicaoBtn.disabled = true;
+            confirmarRejeicaoBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Rejeitando...';
+        }
+    });
+
+    const restaurarModal = document.getElementById('capfRestaurarModal');
+    const restaurarForm = document.getElementById('capfRestaurarForm');
+    const restaurarNome = document.getElementById('capfRestaurarNome');
+    const restaurarDetalhes = document.getElementById('capfRestaurarDetalhes');
+    const confirmarRestauracaoBtn = document.getElementById('capfConfirmarRestauracaoBtn');
+
+    restaurarModal?.addEventListener('show.bs.modal', (event) => {
+        const trigger = event.relatedTarget;
+        if (!(trigger instanceof HTMLElement)) return;
+
+        if (restaurarForm) {
+            restaurarForm.action = trigger.dataset.action || '';
+        }
+        if (restaurarNome) {
+            restaurarNome.textContent = trigger.dataset.nome || '';
+        }
+        if (restaurarDetalhes) {
+            const partes = [trigger.dataset.cpf, trigger.dataset.email].filter(Boolean);
+            restaurarDetalhes.textContent = partes.join(' · ');
+        }
+        if (confirmarRestauracaoBtn) {
+            confirmarRestauracaoBtn.disabled = false;
+            confirmarRestauracaoBtn.innerHTML = '<i class="bi bi-arrow-counterclockwise me-1"></i> Confirmar restauração';
+        }
+    });
+
+    restaurarForm?.addEventListener('submit', () => {
+        if (confirmarRestauracaoBtn) {
+            confirmarRestauracaoBtn.disabled = true;
+            confirmarRestauracaoBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Restaurando...';
         }
     });
 

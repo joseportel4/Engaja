@@ -49,6 +49,8 @@ class CapfParticipantesExport implements FromQuery, ShouldAutoSize, WithHeadings
             'Importado',
             'Importado em',
             'Ação pedagógica',
+            'Rejeitado',
+            'Rejeitado em',
             'Data da inscrição',
         ];
     }
@@ -75,6 +77,8 @@ class CapfParticipantesExport implements FromQuery, ShouldAutoSize, WithHeadings
             $participante->importado ? 'Sim' : 'Não',
             $participante->importado_em?->format('d/m/Y H:i') ?? '',
             $participante->importadoEvento?->nome ?? '',
+            $participante->rejeitado ? 'Sim' : 'Não',
+            $participante->rejeitado_em?->format('d/m/Y H:i') ?? '',
             $participante->created_at?->format('d/m/Y H:i') ?? '',
         ];
     }

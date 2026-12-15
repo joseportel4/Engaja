@@ -75,6 +75,12 @@ Route::prefix('capf')
                 Route::get('/', [CapfInscritoAdminController::class, 'index'])->name('index');
                 Route::get('/exportar', [CapfInscritoAdminController::class, 'export'])->name('export');
                 Route::post('/importar', [CapfInscritoAdminController::class, 'importar'])->name('importar');
+                Route::patch('/{capfParticipante}/rejeitar', [CapfInscritoAdminController::class, 'rejeitar'])
+                    ->whereNumber('capfParticipante')
+                    ->name('rejeitar');
+                Route::patch('/{capfParticipante}/restaurar', [CapfInscritoAdminController::class, 'restaurar'])
+                    ->whereNumber('capfParticipante')
+                    ->name('restaurar');
             });
     });
 
