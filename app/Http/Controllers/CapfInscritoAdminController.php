@@ -8,6 +8,7 @@ use App\Models\Estado;
 use App\Models\Evento;
 use App\Services\CapfImportacaoService;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -15,11 +16,16 @@ use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use Maatwebsite\Excel\Excel as ExcelWriter;
 use Maatwebsite\Excel\Facades\Excel;
+use Normalizer;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class CapfInscritoAdminController extends Controller
 {
-    public function index(Request $request): View
+    private const ACCENT_FROM = 'ÁÀÂÃÄÅáàâãäåÉÈÊËéèêëÍÌÎÏíìîïÓÒÔÕÖóòôõöÚÙÛÜúùûüÇçÑñÝŸýÿ';
+
+    private const ACCENT_TO = 'aaaaaaaaaaaaeeeeeeeeiiiiiiiioooooooooouuuuuuuuccnnyyyy';
+
+    public function index(Request $request): View|JsonResponse
     {
         $filtros = $this->extrairFiltros($request);
         $baseQuery = $this->buildFilteredQuery($filtros);
@@ -43,11 +49,53 @@ class CapfInscritoAdminController extends Controller
             $perPage = 15;
         }
 
+        $queryFiltrosAtivos = array_filter($filtros, static fn (string $valor): bool => $valor !== '');
+        $queryPaginacao = $queryFiltrosAtivos;
+        if ($perPage !== 15) {
+            $queryPaginacao['per_page'] = $perPage;
+        }
+
         $inscritos = $baseQuery
             ->with(['estado:id,nome,sigla', 'municipio:id,nome', 'importadoEvento:id,nome', 'rejeitadoPor:id,name'])
             ->latest('created_at')
+            ->orderByDesc('id')
             ->paginate($perPage)
-            ->appends($request->query());
+            ->withPath(route('capf.inscritos.index'))
+            ->appends($queryPaginacao);
+
+        $rows = $inscritos
+            ->getCollection()
+            ->map(fn (CapfParticipante $inscrito): array => $this->formatarLinhaTabela($inscrito))
+            ->values();
+
+        if ($request->expectsJson() || $request->ajax()) {
+            return response()->json([
+                'rows' => $rows,
+                'filtros' => $filtros,
+                'per_page' => $perPage,
+                'totais' => [
+                    'filtrado' => $totalFiltrado,
+                    'importados' => $totalImportados,
+                    'rejeitados' => $totalRejeitados,
+                    'nao_importados' => $totalNaoImportados,
+                    'interativa' => $totalInterativa,
+                    'autoformacao' => $totalAutoformacao,
+                ],
+                'paginacao' => [
+                    'total' => $inscritos->total(),
+                    'first_item' => $inscritos->firstItem(),
+                    'last_item' => $inscritos->lastItem(),
+                    'current_page' => $inscritos->currentPage(),
+                    'last_page' => $inscritos->lastPage(),
+                    'has_pages' => $inscritos->hasPages(),
+                    'links_html' => $inscritos->hasPages() ? $inscritos->links()->toHtml() : '',
+                ],
+                'export_urls' => [
+                    'xlsx' => route('capf.inscritos.export', array_merge($queryFiltrosAtivos, ['formato' => 'xlsx'])),
+                    'csv' => route('capf.inscritos.export', array_merge($queryFiltrosAtivos, ['formato' => 'csv'])),
+                ],
+            ]);
+        }
 
         $estados = Estado::query()
             ->orderBy('nome')
@@ -61,8 +109,10 @@ class CapfInscritoAdminController extends Controller
 
         return view('capf.inscritos.index', [
             'inscritos' => $inscritos,
+            'rows' => $rows,
             'perPage' => $perPage,
             'filtros' => $filtros,
+            'queryFiltrosAtivos' => $queryFiltrosAtivos,
             'estados' => $estados,
             'eventos' => $eventos,
             'tiposOrganizacao' => config('engaja.organizacoes'),
@@ -353,14 +403,19 @@ class CapfInscritoAdminController extends Controller
             $importado = '';
         }
 
+        $estadoId = trim((string) $request->input('estado_id', ''));
+        if ($estadoId !== '' && ! ctype_digit($estadoId)) {
+            $estadoId = '';
+        }
+
         return [
             'search' => trim((string) $request->input('search', '')),
             'modalidade' => trim((string) $request->input('modalidade', '')),
-            'estado_id' => trim((string) $request->input('estado_id', '')),
+            'estado_id' => $estadoId,
             'tipo_organizacao' => trim((string) $request->input('tipo_organizacao', '')),
             'importado' => $importado,
-            'de' => trim((string) $request->input('de', '')),
-            'ate' => trim((string) $request->input('ate', '')),
+            'de' => $this->sanitizarData((string) $request->input('de', '')),
+            'ate' => $this->sanitizarData((string) $request->input('ate', '')),
         ];
     }
 
@@ -380,17 +435,59 @@ class CapfInscritoAdminController extends Controller
     {
         return CapfParticipante::query()
             ->when($filtros['search'] !== '', function (Builder $query) use ($filtros): void {
-                $termo = mb_strtolower($filtros['search'], 'UTF-8');
+                $termoNormalizado = $this->normalizarTextoBusca($filtros['search']);
+                $tokens = array_values(array_filter(
+                    preg_split('/\s+/u', $termoNormalizado) ?: [],
+                    static fn (string $token): bool => $token !== ''
+                ));
                 $digitos = preg_replace('/\D+/', '', $filtros['search']) ?? '';
+                $temLetras = preg_match('/\p{L}/u', $filtros['search']) === 1;
+                $isPgsql = $query->getConnection()->getDriverName() === 'pgsql';
 
-                $query->where(function (Builder $sub) use ($termo, $digitos): void {
-                    $sub->whereRaw('LOWER(nome_completo) LIKE ?', ["%{$termo}%"])
-                        ->orWhereRaw('LOWER(email) LIKE ?', ["%{$termo}%"])
-                        ->orWhereRaw('LOWER(organizacao) LIKE ?', ["%{$termo}%"]);
+                $expressaoNormalizada = static function (string $coluna) use ($isPgsql): string {
+                    if ($isPgsql) {
+                        return sprintf(
+                            "LOWER(translate(COALESCE(%s, ''), '%s', '%s'))",
+                            $coluna,
+                            self::ACCENT_FROM,
+                            self::ACCENT_TO
+                        );
+                    }
 
-                    if ($digitos !== '') {
-                        $sub->orWhere('cpf', 'like', "%{$digitos}%")
-                            ->orWhere('whatsapp', 'like', "%{$digitos}%");
+                    return sprintf("LOWER(COALESCE(%s, ''))", $coluna);
+                };
+
+                $query->where(function (Builder $sub) use ($termoNormalizado, $tokens, $digitos, $temLetras, $expressaoNormalizada): void {
+                    if ($tokens !== []) {
+                        $sub->where(function (Builder $nomeQuery) use ($tokens, $expressaoNormalizada): void {
+                            foreach ($tokens as $token) {
+                                $nomeQuery->whereRaw(
+                                    $expressaoNormalizada('nome_completo')." LIKE ? ESCAPE '\\'",
+                                    ['%'.$this->escaparLike($token).'%']
+                                );
+                            }
+                        })
+                            ->orWhere(function (Builder $orgQuery) use ($tokens, $expressaoNormalizada): void {
+                                foreach ($tokens as $token) {
+                                    $orgQuery->whereRaw(
+                                        $expressaoNormalizada('organizacao')." LIKE ? ESCAPE '\\'",
+                                        ['%'.$this->escaparLike($token).'%']
+                                    );
+                                }
+                            })
+                            ->orWhereRaw(
+                                $expressaoNormalizada('email')." LIKE ? ESCAPE '\\'",
+                                ['%'.$this->escaparLike($termoNormalizado).'%']
+                            );
+                    }
+
+                    if ($digitos !== '' && ! $temLetras) {
+                        $method = $tokens !== [] ? 'orWhere' : 'where';
+                        $sub->{$method}(function (Builder $digitsQuery) use ($digitos): void {
+                            $likeDigitos = '%'.$this->escaparLike($digitos).'%';
+                            $digitsQuery->where('cpf', 'like', $likeDigitos)
+                                ->orWhere('whatsapp', 'like', $likeDigitos);
+                        });
                     }
                 });
             })
@@ -426,5 +523,115 @@ class CapfInscritoAdminController extends Controller
                 $filtros['ate'] !== '',
                 fn (Builder $query) => $query->whereDate('created_at', '<=', $filtros['ate'])
             );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function formatarLinhaTabela(CapfParticipante $inscrito): array
+    {
+        $municipio = $inscrito->municipio?->nome;
+        $sigla = $inscrito->estado?->sigla;
+        $localidade = $municipio && $sigla ? "{$municipio} - {$sigla}" : ($municipio ?? $sigla ?? '-');
+        $isInterativa = $inscrito->modalidade === CapfParticipante::MODALIDADE_INTERATIVA;
+        $badgeClass = $isInterativa
+            ? 'bg-primary-subtle text-primary border border-primary-subtle'
+            : 'bg-secondary-subtle text-secondary border border-secondary-subtle';
+
+        if ($inscrito->importado) {
+            $detalhes = collect([
+                $inscrito->importado_em ? 'Importado em '.$inscrito->importado_em->format('d/m/Y H:i') : null,
+                $inscrito->importadoEvento?->nome ? 'Ação: '.$inscrito->importadoEvento->nome : null,
+            ])->filter()->implode(' · ');
+
+            $importadoHtml = '<span class="badge bg-success-subtle text-success border border-success-subtle" title="'.e($detalhes).'">Importado</span>';
+            $acoesHtml = '<span class="text-muted small">—</span>';
+        } elseif ($inscrito->rejeitado) {
+            $detalhesRejeicao = collect([
+                $inscrito->rejeitado_em ? 'Rejeitado em '.$inscrito->rejeitado_em->format('d/m/Y H:i') : null,
+                $inscrito->rejeitadoPor?->name ? 'Por: '.$inscrito->rejeitadoPor->name : null,
+            ])->filter()->implode(' · ');
+
+            $importadoHtml = '<span class="badge bg-danger-subtle text-danger border border-danger-subtle" title="'.e($detalhesRejeicao).'">Rejeitado</span>';
+            $acoesHtml = '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 js-capf-restaurar"'
+                .' title="Desfazer rejeição"'
+                .' data-bs-toggle="modal" data-bs-target="#capfRestaurarModal"'
+                .' data-action="'.e(route('capf.inscritos.restaurar', $inscrito)).'"'
+                .' data-nome="'.e($inscrito->nome_completo).'"'
+                .' data-cpf="'.e($inscrito->cpf_formatado).'"'
+                .' data-email="'.e($inscrito->email).'"'
+                .'>Restaurar</button>';
+        } else {
+            $importadoHtml = '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">Não importado</span>';
+            $acoesHtml = '<button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 js-capf-rejeitar"'
+                .' title="Rejeitar inscrito"'
+                .' data-bs-toggle="modal" data-bs-target="#capfRejeitarModal"'
+                .' data-action="'.e(route('capf.inscritos.rejeitar', $inscrito)).'"'
+                .' data-nome="'.e($inscrito->nome_completo).'"'
+                .' data-cpf="'.e($inscrito->cpf_formatado).'"'
+                .' data-email="'.e($inscrito->email).'"'
+                .'>Rejeitar</button>';
+        }
+
+        return [
+            'id' => $inscrito->id,
+            '_selectable' => ! $inscrito->importado && ! $inscrito->rejeitado,
+            'importado_badge' => $importadoHtml,
+            'acoes' => $acoesHtml,
+            'nome_completo' => $inscrito->nome_completo,
+            'cpf' => $inscrito->cpf_formatado,
+            'data_nascimento' => $inscrito->data_nascimento_formatada,
+            'email' => $inscrito->email,
+            'whatsapp' => $inscrito->whatsapp_formatado,
+            'localidade' => $localidade,
+            'tipo_organizacao' => $inscrito->tipo_organizacao,
+            'organizacao' => $inscrito->organizacao,
+            'modalidade_badge' => '<span class="badge '.$badgeClass.'">'.e($inscrito->modalidade_label).'</span>',
+            'created_at' => $inscrito->created_at?->format('d/m/Y H:i') ?? '-',
+        ];
+    }
+
+    private function sanitizarData(string $valor): string
+    {
+        $valor = trim($valor);
+        if (! preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $valor, $match)) {
+            return '';
+        }
+
+        return checkdate((int) $match[2], (int) $match[3], (int) $match[1]) ? $valor : '';
+    }
+
+    private function normalizarTextoBusca(string $valor): string
+    {
+        $valor = trim($valor);
+        if ($valor === '') {
+            return '';
+        }
+
+        if (class_exists(Normalizer::class)) {
+            $normalizado = Normalizer::normalize($valor, Normalizer::FORM_C);
+            if ($normalizado !== false) {
+                $valor = $normalizado;
+            }
+        }
+
+        $valor = mb_strtolower($valor, 'UTF-8');
+        $valor = strtr($valor, [
+            'á' => 'a', 'à' => 'a', 'â' => 'a', 'ã' => 'a', 'ä' => 'a', 'å' => 'a',
+            'é' => 'e', 'è' => 'e', 'ê' => 'e', 'ë' => 'e',
+            'í' => 'i', 'ì' => 'i', 'î' => 'i', 'ï' => 'i',
+            'ó' => 'o', 'ò' => 'o', 'ô' => 'o', 'õ' => 'o', 'ö' => 'o',
+            'ú' => 'u', 'ù' => 'u', 'û' => 'u', 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            'ý' => 'y', 'ÿ' => 'y',
+        ]);
+
+        return trim((string) preg_replace('/\s+/u', ' ', $valor));
+    }
+
+    private function escaparLike(string $valor): string
+    {
+        return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $valor);
     }
 }
